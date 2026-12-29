@@ -928,6 +928,18 @@ def test_ended_alerts_are_dropped_and_upcoming_are_kept():
     assert len(cov) == 1 and b.alert_state(cov[0], datetime(2025, 10, 12, 15, 0)) == "upcoming"
 
 
+def test_alert_crosses_midnight_without_changing_original():
+    alert = dict(starts=datetime(2026, 8, 20, 23, 45), ends=None, timezone="WIB")
+    offset = b._region_offset(SLOTS)
+    local = b._local_alert(alert, offset)
+    assert local["starts"] == datetime(2026, 8, 21, 0, 45)
+    assert local["ends"] is None
+    assert alert["starts"] == datetime(2026, 8, 20, 23, 45)
+    assert b._local_alert(alert, None) == alert
+    unzoned = dict(alert, timezone=None)
+    assert b._local_alert(unzoned, offset) == unzoned
+
+
 def test_alert_phrase():
     a = real_alerts()[[x["province"] for x in real_alerts()].index("Bali")]
     assert b.alert_phrase(a, datetime(2025, 10, 12, 16, 0)) == \
@@ -1030,6 +1042,28 @@ def test_alerts_command_when_warning_covers_you(live_alerts, monkeypatch, db, ca
     assert "active since 13:00, expected to improve by 15:00 (in 1h 30m)" in out
     assert "Your district (Ubud) is in the affected area." in out
     assert "No active BMKG warning" not in out and "Source: BMKG nowcast" in out
+
+
+@pytest.mark.parametrize("zone, state, start, end", [
+    ("WIB", "upcoming", "14:00", "16:00"),
+    ("WITA", "active", "13:00", "15:00"),
+    ("WIT", "active", "12:00", "14:00"),
+])
+def test_alerts_in_forecast_timezone(live_alerts, monkeypatch, db, capsys, zone, state, start, end):
+    routed(monkeypatch, db, UBUD_STORM.replace("WITA", zone))  # now is 13:30 WITA
+    assert b.main(["--code", CODE, "--alerts", "--json"]) == 0
+    alert, = json.loads(capsys.readouterr().out)["alerts"]["covering_your_district"]
+    assert alert["state"] == state
+    assert alert["timezone"] == "WITA"
+    assert alert["starts"] == f"2026-08-20 {start}:00"
+    assert alert["ends"] == f"2026-08-20 {end}:00"
+
+
+def test_expired_alert_from_eastern_zone(live_alerts, monkeypatch, db, capsys):
+    desc = storm_desc("Ubud", start="20 August 2026, 12:00 WIT", end="20 August 2026, 14:00 WIT")
+    routed(monkeypatch, db, feed_xml(("Thunderstorm This Afternoon in Bali", desc)))
+    assert b.main(["--code", CODE, "--alerts"]) == 0
+    assert "No active BMKG warning covers Ubud" in capsys.readouterr().out
 
 
 def test_alerts_command_when_warning_is_elsewhere_in_province(live_alerts, monkeypatch, db, capsys):

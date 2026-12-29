@@ -507,6 +507,18 @@ def parse_utc_dt(block):
     return None
 
 
+def _region_offset(flat_forecasts):
+    """Local minus UTC, using the first slot with both timestamps."""
+    for block in flat_forecasts:
+        utc = parse_utc_dt(block)
+        if utc is not None:
+            try:
+                return parse_local_dt(block) - utc
+            except (KeyError, ValueError):
+                continue
+    return None
+
+
 def region_now(flat_forecasts, now_utc=None):
     """
     The current time *in the forecast location's own timezone* (WIB/WITA/WIT).
@@ -518,14 +530,8 @@ def region_now(flat_forecasts, now_utc=None):
     """
     if now_utc is None:
         now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-    for block in flat_forecasts:
-        utc = parse_utc_dt(block)
-        if utc is not None:
-            try:
-                return now_utc + (parse_local_dt(block) - utc)
-            except (KeyError, ValueError):
-                continue
-    return datetime.now()
+    offset = _region_offset(flat_forecasts)
+    return now_utc + offset if offset is not None else datetime.now()
 
 
 def forecast_issued(slots):
@@ -1210,7 +1216,26 @@ def alert_state(alert, now_local):
     return "active"
 
 
-def match_alerts(alerts, place, now_local):
+_ALERT_OFFSETS = {"WIB": timedelta(hours=7), "WITA": timedelta(hours=8), "WIT": timedelta(hours=9)}
+
+
+def _local_alert(alert, offset):
+    """Keep state, countdowns and displayed times on the same local clock."""
+    source = _ALERT_OFFSETS.get(alert.get("timezone"))
+    if source is None or offset is None or offset == source:
+        return alert
+    zone = next((name for name, delta in _ALERT_OFFSETS.items() if delta == offset), None)
+    if zone is None:
+        return alert
+    local = alert.copy()
+    local["timezone"] = zone
+    for key in ("starts", "ends"):
+        if alert[key] is not None:
+            local[key] += offset - source
+    return local
+
+
+def match_alerts(alerts, place, now_local, offset=None):
     """
     Split live alerts into (covering_your_district, elsewhere_in_your_province).
     Matching is by province key + district name, both from BMKG's own forecast
@@ -1222,7 +1247,10 @@ def match_alerts(alerts, place, now_local):
     if not province:
         return covering, elsewhere
     for a in alerts:
-        if _province_key(a["province"]) != province or alert_state(a, now_local) == "ended":
+        if _province_key(a["province"]) != province:
+            continue
+        a = _local_alert(a, offset)
+        if alert_state(a, now_local) == "ended":
             continue
         if district and district in {normalize(d) for d in a["districts"]}:
             covering.append(a)
@@ -1269,7 +1297,7 @@ def check_alerts_for(fc, now_local, refresh=False):
         alerts, _age = load_alerts(refresh=refresh)
     except BmkgError:
         return None
-    return match_alerts(alerts, place, now_local)[0]
+    return match_alerts(alerts, place, now_local, _region_offset(fc.slots))[0]
 
 
 def build_alerts_json(adm4_code, display_name=None, refresh=False):
@@ -1277,7 +1305,7 @@ def build_alerts_json(adm4_code, display_name=None, refresh=False):
     now = region_now(fc.slots)
     place = fc.place or place_from_label(fc.label)
     alerts, age = load_alerts(refresh=refresh)
-    covering, elsewhere = match_alerts(alerts, place, now)
+    covering, elsewhere = match_alerts(alerts, place, now, _region_offset(fc.slots))
     result = {
         "location": {"label": display_name or fc.label, "code": adm4_code},
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
@@ -1303,7 +1331,7 @@ def print_alerts(adm4_code, display_name=None, refresh=False):
     now = region_now(fc.slots)
     place = fc.place or place_from_label(fc.label)
     alerts, age = load_alerts(refresh=refresh)
-    covering, elsewhere = match_alerts(alerts, place, now)
+    covering, elsewhere = match_alerts(alerts, place, now, _region_offset(fc.slots))
     province, district = place.get("province"), place.get("district")
 
     print(f"\u26a0\ufe0f  BMKG weather warnings for {label}")
