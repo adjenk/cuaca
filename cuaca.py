@@ -175,6 +175,31 @@ def full_path(code, provinsi, kabupaten, kecamatan, desa_name):
     }
 
 
+def format_location(path):
+    """Format a location without repeating identical adjacent administrative names."""
+    parts = [
+        path.get("village"),
+        path.get("district"),
+        path.get("regency"),
+        path.get("province"),
+    ]
+    result = []
+    for part in parts:
+        if part and (not result or normalize(part) != normalize(result[-1])):
+            result.append(part)
+    return ", ".join(result)
+
+
+def display_location_label(label):
+    """Remove repeated adjacent administrative names from a display label."""
+    parts = [part.strip() for part in (label or "").split(",")]
+    result = []
+    for part in parts:
+        if part and (not result or normalize(part) != normalize(result[-1])):
+            result.append(part)
+    return ", ".join(result)
+
+
 @lru_cache(maxsize=None)
 def normalize(s):
     """Lowercase, strip accents, drop apostrophes, turn other punctuation into spaces."""
@@ -236,8 +261,7 @@ def choose_location(matches, auto_first=False):
     shown = matches[:20]
     for i, (code, path) in enumerate(shown, 1):
         print(
-            f"  {i:2d}. {path['village']}, {path['district']}, "
-            f"{path['regency']}, {path['province']}  [{code}]"
+            f"  {i:2d}. {format_location(path)}  [{code}]"
         )
     if len(matches) > 20:
         print(f"      ...and {len(matches) - 20} more. Try narrowing your search.")
@@ -691,7 +715,7 @@ def fetch_and_print_weather(adm4_code, display_name=None, full=False, refresh=Fa
     """Print the forecast and return the location label that was shown."""
     fc = load_forecast(adm4_code, refresh=refresh)
     flat_forecasts = fc.slots
-    label = display_name or fc.label
+    label = display_location_label(display_name or fc.label)
     top_note, footer_note = cache_notes(fc)
     if top_note:
         print(top_note + "\n")
@@ -981,7 +1005,7 @@ def build_rain_json(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refr
 def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refresh=False, alerts=True):
     """Print the rain outlook; return the location label shown."""
     fc = load_forecast(adm4_code, refresh=refresh)
-    label = display_name or fc.label
+    label = display_location_label(display_name or fc.label)
     top_note, footer_note = cache_notes(fc)
     if top_note:
         print(top_note + "\n")
@@ -1034,7 +1058,7 @@ def print_oneline(adm4_code, display_name=None, hours=ONELINE_RAIN_HOURS,
                   rain_only=False, refresh=False, alerts=True):
     """One short line (status bars, tmux, shell prompts); return the label."""
     fc = load_forecast(adm4_code, refresh=refresh)
-    label = display_name or fc.label
+    label = display_location_label(display_name or fc.label)
     short = label.split(",")[0].strip()
     slots = _sorted_slots(fc.slots)
     if not slots:
@@ -1327,7 +1351,7 @@ def build_alerts_json(adm4_code, display_name=None, refresh=False):
 def print_alerts(adm4_code, display_name=None, refresh=False):
     """Print active BMKG nowcast warnings for the location; return the label shown."""
     fc = load_forecast(adm4_code, refresh=refresh)
-    label = display_name or fc.label
+    label = display_location_label(display_name or fc.label)
     now = region_now(fc.slots)
     place = fc.place or place_from_label(fc.label)
     alerts, age = load_alerts(refresh=refresh)
@@ -1373,7 +1397,7 @@ def label_for_code(code, provinsi, kabupaten, kecamatan, desa):
     for c, name in desa:
         if c == code:
             p = full_path(c, provinsi, kabupaten, kecamatan, name)
-            return f"{p['village']}, {p['district']}, {p['regency']}, {p['province']}"
+            return format_location(p)
     return None
 
 
@@ -1412,7 +1436,7 @@ def run(args):
                 raise BmkgError("No default location saved yet.")
             print(json.dumps(loc, ensure_ascii=False, indent=2))
         elif loc:
-            print(f"Current default location: {loc['label']}  [{loc['code']}]")
+            print(f"Current default location: {display_location_label(loc['label'])}  [{loc['code']}]")
         else:
             print("No default location set yet. Use --search <name> --save to set one.")
         return
@@ -1449,7 +1473,7 @@ def run(args):
                 print("Cancelled.")
             return
         code, path = chosen
-        label = f"{path['village']}, {path['district']}, {path['regency']}, {path['province']}"
+        label = format_location(path)
         show_forecast(code, label, args)
         if args.save:
             cfg["default_location"] = {"code": code, "label": label}
