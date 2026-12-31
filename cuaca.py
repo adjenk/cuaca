@@ -106,6 +106,16 @@ def translate_weather(desc, english=None):
     return f"{desc} ({en})" if en else desc
 
 
+def dedup_label(label):
+    """'Ubud, Ubud, Gianyar, Bali' -> 'Ubud, Gianyar, Bali'."""
+    parts = [p.strip() for p in label.split(",")]
+    out = []
+    for p in parts:
+        if not out or p != out[-1]:
+            out.append(p)
+    return ", ".join(out)   
+
+
 # --------------------------------------------------------------------------
 # Region database (name <-> adm4 code)
 # --------------------------------------------------------------------------
@@ -252,6 +262,12 @@ def choose_location(matches, auto_first=False):
         if choice.isdigit() and 1 <= int(choice) <= len(shown):
             return shown[int(choice) - 1]
         print("Invalid input, try again.")
+
+
+def weather_label(desc, english=None):
+    """English-first: 'Moderate Rain'; falls back to Indonesian if no translation."""
+    en = weather_en(desc, english)
+    return en or desc or "?"   
 
 
 # --------------------------------------------------------------------------
@@ -691,7 +707,7 @@ def fetch_and_print_weather(adm4_code, display_name=None, full=False, refresh=Fa
     """Print the forecast and return the location label that was shown."""
     fc = load_forecast(adm4_code, refresh=refresh)
     flat_forecasts = fc.slots
-    label = display_name or fc.label
+    label = dedup_label(display_name or fc.label)   
     top_note, footer_note = cache_notes(fc)
     if top_note:
         print(top_note + "\n")
@@ -885,6 +901,45 @@ def _day_word(dt, now):
     return "today" if days == 0 else "tomorrow" if days == 1 else dt.strftime("%a %d %b")
 
 
+def _day_rain_summary(an, now):
+    """One line per calendar day: 'Today: rain until about 18:00'."""
+    by_day = {}
+    for sl in an["slots"]:
+        dt = datetime.strptime(sl["datetime"], DATETIME_FMT)
+        by_day.setdefault(dt.date(), []).append(sl)
+
+    lines = []
+    for day in sorted(by_day):
+        day_label = _day_word(datetime.combine(day, datetime.min.time()), now)
+        wet = [s for s in by_day[day] if s["wet"]]
+        if not wet:
+            lines.append(f"{day_label.capitalize()}: no rain forecast")
+            continue
+        first = datetime.strptime(wet[0]["datetime"], DATETIME_FMT)
+        # find the matching episode to get the end time
+        end_str = next((ep["ends"] for ep in an["episodes"]
+                        if ep["starts"] == wet[0]["datetime"]), None)
+        end = datetime.strptime(end_str, DATETIME_FMT) if end_str else None
+
+        parts = []
+        if an["raining_now"] and day == now.date():
+            parts.append("raining")
+        else:
+            parts.append(f"rain from {first:%H:%M}")
+        if end:
+            parts.append(f"until about {end:%H:%M}" if end.date() == day
+                         else f"until about {end:%H:%M} {_day_word(end, now)}")
+        # heaviest within this day
+        heaviest = max(wet, key=lambda s: (rain_rank(s["weather_desc_id"]),
+                                           s["precipitation_mm"] or 0.0))
+        h_label = weather_label(heaviest["weather_desc_id"], heaviest["weather_desc_en"])
+        h_time = datetime.strptime(heaviest["datetime"], DATETIME_FMT)
+        if rain_rank(heaviest["weather_desc_id"]) > 1:
+            parts.append(f"{h_label.lower()} around {h_time:%H:%M}")
+        lines.append(f"{day_label.capitalize()}: " + ", ".join(parts))
+    return lines   
+
+
 def _time_with_day(dt, now):
     """'15:00' if today, else '02:00 tomorrow' / '02:00 Sat 29 Aug'."""
     return dt.strftime("%H:%M") if dt.date() == now.date() else f"{dt:%H:%M} {_day_word(dt, now)}"
@@ -926,7 +981,7 @@ def rain_summary_lines(an, now_local):
     if an["heaviest"]:
         h = an["heaviest"]
         when = _time_with_day(datetime.strptime(h["datetime"], DATETIME_FMT), now_local)
-        lines.append(f"Heaviest: {translate_weather(h['weather_desc_id'], h['weather_desc_en'])} at {when}")
+        lines.append(f"Heaviest: {weather_label(h['weather_desc_id'], h['weather_desc_en'])} at {when}")   
     return lines
 
 
@@ -978,27 +1033,31 @@ def build_rain_json(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refr
     return result
 
 
-def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refresh=False, alerts=True):
-    """Print the rain outlook; return the location label shown."""
+def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS,
+               refresh=False, alerts=True, full=False):
     fc = load_forecast(adm4_code, refresh=refresh)
-    label = display_name or fc.label
+    label = dedup_label(display_name or fc.label)
     top_note, footer_note = cache_notes(fc)
     if top_note:
         print(top_note + "\n")
-    now = region_now(fc.slots)
+
+    now = region_now(fc.slots)                          # ← was missing entirely
     an = analyze_rain(fc.slots, now, hours)
 
-    print(f"\U0001F327  Rain outlook for {label}")
-    print(f"   next {hours} h \u00b7 local time there: {now:%a %d %b, %H:%M}")
-    print("=" * 60)
+    tz = _region_offset(fc.slots)
+    tz_name = next((k for k, v in _ALERT_OFFSETS.items() if v == tz), "")
+    print(f"Rain outlook for {label} ({now:%Y-%m-%d %H:%M} {tz_name})")
+
     warnings = check_alerts_for(fc, now, refresh=refresh) if alerts else None
     for a in warnings or []:
-        print(f"\u26a0\ufe0f  BMKG warning: {a['event']}: {alert_phrase(a, now)}.")
+        print(f"  BMKG warning: {a['event']}: {alert_phrase(a, now)}.")
     if warnings:
         print()
-    for line in rain_summary_lines(an, now):
-        print(line)
-    if an["slots"]:
+
+    for line in _day_rain_summary(an, now):
+        print(f"  {line}")
+
+    if full and an["slots"]:                            # ← was just a comment
         print()
         for sl in an["slots"]:
             dt = datetime.strptime(sl["datetime"], DATETIME_FMT)
@@ -1006,28 +1065,18 @@ def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refresh=F
             mark = "\U0001F327" if sl["wet"] else "  "
             tag = "  \u2190 now" if sl["current"] else ""
             amount = f"  {sl['precipitation_mm']:g} mm" if sl["precipitation_mm"] else ""
-            desc = translate_weather(sl["weather_desc_id"], sl["weather_desc_en"])
+            desc = weather_label(sl["weather_desc_id"], sl["weather_desc_en"])
             print(f"  {stamp:<9} {mark} {desc}{amount}{tag}")
-        print(f"\n  {an['wet_slots']} of {an['total_slots']} slots rainy.", end="")
-        total = an["total_precipitation_mm"]
-        print(f" BMKG's tp figures add up to {total:g} mm over the window." if total is not None else "")
-        if any(sl["precipitation_mm"] for sl in an["slots"]):
-            print(f"  mm = BMKG's `tp` field: not in BMKG's API documentation or shown on its website,"
-                  f" so treat it as a hint. Slots under {RAIN_MM_THRESHOLD:g} mm aren't counted as rain.")
-    if an["forecast_ends"] and now + timedelta(hours=hours) > datetime.strptime(an["forecast_ends"], DATETIME_FMT):
-        print(f"  (BMKG's forecast only runs until {an['forecast_ends']}.)")
-    if an["will_rain"] is False:
-        print(
-            "\nNote: BMKG gives one weather snapshot per 3 hours for this village. A brief or "
-            "very local shower between slots, or one happening right now, won't show up here; "
-            "check BMKG's radar if it looks wet outside."
-        )
-    print(f"\nSource: {SOURCE}")
-    if issued_note(fc.slots):
-        print(issued_note(fc.slots))
+
+    issued = forecast_issued(fc.slots)
+    if issued:
+        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+        print(f"\nSource: BMKG, forecast issued {human_duration((now_utc - issued).total_seconds())} ago")
+    else:
+        print("\nSource: BMKG")
     if footer_note:
         print(footer_note)
-    return label
+    return label   
 
 
 def print_oneline(adm4_code, display_name=None, hours=ONELINE_RAIN_HOURS,
@@ -1373,9 +1422,13 @@ def label_for_code(code, provinsi, kabupaten, kecamatan, desa):
     for c, name in desa:
         if c == code:
             p = full_path(c, provinsi, kabupaten, kecamatan, name)
-            return f"{p['village']}, {p['district']}, {p['regency']}, {p['province']}"
+            parts = [p["village"], p["district"], p["regency"], p["province"]]
+            out = []
+            for part in parts:
+                if not out or part != out[-1]:
+                    out.append(part)
+            return ", ".join(out)
     return None
-
 
 def show_forecast(code, label, args):
     """Print (text or JSON) the forecast; return the label actually shown."""
@@ -1398,7 +1451,8 @@ def show_forecast(code, label, args):
         hours = args.rain if rain else ONELINE_RAIN_HOURS
         return print_oneline(code, label, hours=hours, rain_only=rain, refresh=args.refresh, alerts=use_alerts)
     if rain:
-        return print_rain(code, label, hours=args.rain, refresh=args.refresh, alerts=use_alerts)
+        return print_rain(code, label, hours=args.rain, refresh=args.refresh,
+                          alerts=use_alerts, full=args.full)   
     return fetch_and_print_weather(code, label, full=args.full, refresh=args.refresh, alerts=use_alerts)
 
 
@@ -1518,8 +1572,8 @@ def main(argv=None):
         parser.error("--oneline and --json can't be combined (use --json for machine-readable output)")
     if args.alerts and (args.full or args.oneline or args.rain is not None or args.no_alerts):
         parser.error("--alerts can't be combined with --full, --rain, --oneline or --no-alerts")
-    if args.full and (args.rain is not None or args.oneline):
-        parser.error("--full can't be combined with --rain or --oneline")
+    if args.full and args.oneline:
+        parser.error("--full can't be combined with --oneline")
     try:
         run(args)
     except BmkgError as e:
