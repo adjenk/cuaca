@@ -458,7 +458,7 @@ def test_rain_later_today():
     assert an["starts"] == "2026-08-20 15:00:00" and an["starts_in_minutes"] == 300
     assert an["ends"] == "2026-08-20 21:00:00" and an["ends_known"]
     assert an["heaviest"]["weather_desc_en"] == "Moderate Rain"
-    assert an["wet_slots"] == 2
+    assert an["rainy_forecasts"] == 2
     assert b.rain_headline(an, NOW) == "Rain expected from 15:00 (in about 5h), until about 21:00."
 
 
@@ -495,7 +495,7 @@ def test_multiple_episodes_and_followups():
 def test_rainy_spell_can_outlast_the_window():
     slots = series(["Cerah", "Hujan Ringan", "Hujan Ringan", "Hujan Ringan", "Cerah"])
     an = b.analyze_rain(slots, NOW, 3)  # window ends 13:00; only the 12:00 slot is inside
-    assert an["total_slots"] == 2 and an["wet_slots"] == 1
+    assert an["total_forecasts"] == 2 and an["rainy_forecasts"] == 1
     assert an["ends"] == "2026-08-20 21:00:00"  # looks past the window to find the real end
 
 
@@ -508,7 +508,7 @@ def test_data_ending_while_still_raining():
 
 def test_all_slots_in_the_past():
     an = b.analyze_rain(series(["Cerah", "Hujan Sedang"]), datetime(2026, 9, 1, 0, 0), 24)
-    assert an["will_rain"] is None and an["total_slots"] == 0
+    assert an["will_rain"] is None and an["total_forecasts"] == 0
     assert "out of date" in b.rain_headline(an, NOW)
     assert b.rain_phrase(an, NOW) == "forecast out of date"
 
