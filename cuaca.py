@@ -663,8 +663,8 @@ def block_to_dict(block):
 
 
 STALE_WARNING = (
-    "All forecast slots from BMKG are in the past, so this data looks out of date "
-    "(BMKG refreshes twice a day). Showing the most recent slot."
+    "Every time in BMKG's forecast has already passed, so this data looks out of date "
+    "(BMKG refreshes twice a day). Showing the latest forecast available."
 )
 
 
@@ -688,7 +688,7 @@ def build_forecast_json(adm4_code, display_name=None, full=False, refresh=False,
 
     now_local = region_now(flat_forecasts)
     outlook = analyze_rain(flat_forecasts, now_local, MAX_RAIN_HOURS if full else DEFAULT_RAIN_HOURS)
-    outlook.pop("slots")          # the forecast itself already lists every slot
+    outlook.pop("forecasts")          # the forecast itself already lists every slot
     result["rain_outlook"] = outlook
     if alerts:                    # key is present only if the warning check actually succeeded
         covering = check_alerts_for(fc, now_local, refresh=refresh)
@@ -753,7 +753,7 @@ def fetch_and_print_weather(adm4_code, display_name=None, full=False, refresh=Fa
         print("\U0001F305 TOMORROW MORNING FORECAST: Data not available yet.")
 
     print(
-        "\n(Tip: --rain lists every slot with its rain details; --full shows the complete "
+        "\n(Tip: --rain shows the rain forecast every 3 hours; --full shows the complete "
         "3-day, 3-hourly forecast with wind, cloud cover, and visibility.)"
     )
     print(f"\nSource: {SOURCE}")
@@ -862,7 +862,7 @@ def analyze_rain(slots, now_local, hours):
         "will_rain": None, "raining_now": False,
         "starts": None, "starts_in_minutes": None,
         "ends": None, "ends_known": False, "episodes": [],
-        "heaviest": None, "total_precipitation_mm": None, "wet_slots": 0, "total_slots": len(idxs), "slots": [],
+        "heaviest": None, "total_precipitation_mm": None, "rainy_forecasts": 0, "total_forecasts": len(idxs), "forecasts": [],
     }
     if not idxs:
         return out  # will_rain stays None: nothing to judge (BMKG data out of date)
@@ -871,8 +871,8 @@ def analyze_rain(slots, now_local, hours):
     mms = [precip_mm(slots[i]) for i in idxs if precip_mm(slots[i]) is not None]
     out["total_precipitation_mm"] = round(sum(mms), 1) if mms else None
     out["will_rain"] = bool(wet)
-    out["wet_slots"] = len(wet)
-    out["slots"] = [
+    out["rainy_forecasts"] = len(wet)
+    out["forecasts"] = [
         dict(block_to_dict(slots[i]), wet=i in wet, current=(i == cur)) for i in idxs
     ]
     if wet:
@@ -916,7 +916,7 @@ def _time_with_day(dt, now):
 
 def rain_headline(an, now_local):
     if an["will_rain"] is None:
-        return "No forecast slots cover this window (BMKG's data looks out of date)."
+        return "BMKG's forecast doesn't cover this period (its data looks out of date)."
     if not an["will_rain"]:
         return f"No rain forecast in the next {an['window_hours']} hours."
     start = datetime.strptime(an["starts"], DATETIME_FMT)
@@ -1022,9 +1022,9 @@ def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refresh=F
         print()
     for line in rain_summary_lines(an, now):
         print(line)
-    if an["slots"]:
+    if an["forecasts"]:
         print()
-        for sl in an["slots"]:
+        for sl in an["forecasts"]:
             dt = datetime.strptime(sl["datetime"], DATETIME_FMT)
             stamp = f"{dt:%H:%M}" if dt.date() == now.date() else f"{dt:%a %H:%M}"
             mark = "\U0001F327" if sl["wet"] else "  "
@@ -1032,18 +1032,18 @@ def print_rain(adm4_code, display_name=None, hours=DEFAULT_RAIN_HOURS, refresh=F
             amount = f"  {sl['precipitation_mm']:g} mm" if sl["precipitation_mm"] else ""
             desc = translate_weather(sl["weather_desc_id"], sl["weather_desc_en"])
             print(f"  {stamp:<9} {mark} {desc}{amount}{tag}")
-        print(f"\n  {an['wet_slots']} of {an['total_slots']} slots rainy.", end="")
+        print(f"\n  Rain in {an['rainy_forecasts']} of the {an['total_forecasts']} forecast times listed.", end="")
         total = an["total_precipitation_mm"]
         print(f" BMKG's tp figures add up to {total:g} mm over the window." if total is not None else "")
-        if any(sl["precipitation_mm"] for sl in an["slots"]):
+        if any(sl["precipitation_mm"] for sl in an["forecasts"]):
             print(f"  mm = BMKG's `tp` field: not in BMKG's API documentation or shown on its website,"
-                  f" so treat it as a hint. Slots under {RAIN_MM_THRESHOLD:g} mm aren't counted as rain.")
+                  f" so treat it as a hint. On its own, less than {RAIN_MM_THRESHOLD:g} mm isn't counted as rain.")
     if an["forecast_ends"] and now + timedelta(hours=hours) > datetime.strptime(an["forecast_ends"], DATETIME_FMT):
         print(f"  (BMKG's forecast only runs until {an['forecast_ends']}.)")
     if an["will_rain"] is False:
         print(
             "\nNote: BMKG gives one weather snapshot per 3 hours for this village. A brief or "
-            "very local shower between slots, or one happening right now, won't show up here; "
+            "very local shower between those times, or one happening right now, won't show up here; "
             "check BMKG's radar if it looks wet outside."
         )
     print(f"\nSource: {SOURCE}")
@@ -1513,7 +1513,7 @@ def build_parser():
                          help="Automatically pick the first search result (non-interactive mode)")
     parser.add_argument("--full", "-f", action="store_true",
                          help="Show the complete 3-day, 3-hourly forecast (wind, cloud cover, visibility) "
-                              "instead of just the next slot and tomorrow morning")
+                              "instead of just the next forecast and tomorrow morning")
     parser.add_argument("--rain", "-r", nargs="?", type=int, const=DEFAULT_RAIN_HOURS,
                          default=None, metavar="HOURS",
                          help=f"Will it rain? Look ahead HOURS hours (default {DEFAULT_RAIN_HOURS}, "

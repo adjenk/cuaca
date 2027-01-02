@@ -34,9 +34,9 @@ Weather Forecast for: Ubud, Ubud, KAB. GIANYAR, BALI
 
 The plain report always starts with a short **rain outlook** (and any official BMKG
 warning covering your district, see [below](#official-bmkg-warnings-thunderstorms--heavy-rain)),
-because the two slots it then shows (the next one and tomorrow morning) can both be
+because the two forecasts it then shows (the next one and tomorrow morning) can both be
 dry while rain falls in between. `--full` adds the same outlook and marks every
-rainy slot with 🌧. `--rain` gives the detailed slot-by-slot view.
+rainy time with 🌧. `--rain` gives the detailed view of every 3 hours.
 
 (Some locations don't report visibility; it then shows `not reported`.)
 
@@ -96,7 +96,7 @@ python cuaca.py --search "gianyar" --yes
 ```
 
 Get the full 3-day, 3-hourly forecast (wind speed/direction, cloud cover,
-visibility, for every slot) instead of just the next slot + tomorrow morning:
+visibility, every 3 hours) instead of just the next forecast + tomorrow morning:
 ```bash
 python cuaca.py --full
 python cuaca.py --search "gianyar" --full
@@ -125,18 +125,18 @@ Heaviest: Hujan Petir (Thunderstorm) at 12:00 tomorrow
   ...
 ```
 
-BMKG's public forecast gives each 3-hour slot a weather *category* (e.g.
+BMKG's public forecast gives each 3-hour period a weather *category* (e.g.
 "Hujan Sedang"), but no probability of rain. Responses also contain a `tp` field
 that looks like precipitation in mm, but **it isn't in BMKG's published API
 documentation and isn't shown on BMKG's website**, so its exact meaning is
 unconfirmed. This tool shows it (as `precipitation_mm` in JSON), and uses it only
-as a heuristic: a slot counts as rainy if its category is a rain/thunder one,
+as a heuristic: a forecast time counts as rainy if its category is a rain/thunder one,
 **or** `tp` is at least 1 mm (`RAIN_MM_THRESHOLD` in the script). Small values
 such as 0.1-0.3 mm, which appear even under "Cerah", are shown but not called rain.
-Each slot is a snapshot, not a summary of the whole 3 hours, and the feed starts
-at the upcoming slot, so there is no "now" slot. **A brief or very local shower
-between slots, or one happening right now, can be missed**, so "no rain
-forecast" means "no rainy slot in BMKG's forecast", not "it won't rain".
+Each forecast is a snapshot, not a summary of the whole 3 hours, and the feed starts
+at the upcoming one, so there may be none for "now". **A brief or very local shower
+between forecast times, or one happening right now, can be missed**, so "no rain
+forecast" means "no rainy time in BMKG's forecast", not "it won't rain".
 Tropical showers are patchy; check BMKG's radar if it looks wet outside, and
 don't be surprised if another provider (AccuWeather etc.) disagrees. The
 output shows when BMKG issued the forecast, so you can judge how fresh it is.
@@ -145,7 +145,7 @@ output shows when BMKG issued the forecast, so you can judge how fresh it is.
 *daily* summary per district (kecamatan) for 10 days, while this tool reads the
 village-level (adm4) 3-hourly forecast, which only runs about 3 days ahead. They
 are different BMKG products and can disagree, for example "Hujan Ringan" for a
-whole district while your village's slots stay dry. Rainy spells that continue
+whole district while your village's forecast stays dry. Rainy spells that continue
 past your window are followed to their end, and the window's total
 precipitation is reported.
 
@@ -220,15 +220,15 @@ tools or dashboards:
 ```bash
 python cuaca.py --json
 python cuaca.py --search "gianyar" --json
-python cuaca.py --json --full   # every 3-hourly slot, as JSON
+python cuaca.py --json --full   # every 3 hours, as JSON
 python cuaca.py --location --json | jq
 ```
 
 `--json` combines with `--search`, `--code`, `--location`, `--full`, `--rain`,
 and the default (no-args) mode. With `--rain` the body is a `rain` object
 (`will_rain`, `raining_now`, `starts`, `starts_in_minutes`, `ends`, `episodes`,
-`heaviest`, `total_precipitation_mm`, and every slot in the window flagged `wet`).
-Every slot also carries `precipitation_mm` (from BMKG's undocumented `tp` field), and the top level has
+`heaviest`, `total_precipitation_mm`, and a `forecasts` list with each time in the window flagged `wet`).
+Each forecast also carries `precipitation_mm` (from BMKG's undocumented `tp` field), and the top level has
 `forecast_issued_utc` (when BMKG's model run was issued). When combined with `--search`, it auto-picks the top
 match instead of prompting (like `--yes`), since a JSON/piped workflow can't
 answer an interactive prompt.
@@ -260,9 +260,9 @@ Example (`--json`, short mode):
 ```
 
 Both the default and `--full` JSON include a `rain_outlook` object (the same
-analysis as `--rain`, without the slot list) and, if the check worked, a `warnings`
+analysis as `--rain`, without the `forecasts` list) and, if the check worked, a `warnings`
 list. With `--full`, `next_forecast`/`tomorrow_morning_forecast` are replaced by a
-`forecasts` array containing every 3-hourly slot in the same shape.
+`forecasts` array containing every 3-hourly forecast in the same shape.
 `generated_at` is in UTC.
 
 With `--json`, errors (no location found, invalid code, BMKG unreachable, no
@@ -288,16 +288,16 @@ That makes `--oneline` in a status bar cheap: it only hits BMKG about every
 ## Time and stale data
 
 BMKG forecast times are in the location's own timezone (WIB, WITA, or WIT).
-"Next upcoming forecast" is the first slot at or after the *current time in
+"Next upcoming forecast" is the first forecast at or after the *current time in
 that location's timezone*, and "tomorrow" means tomorrow there too, regardless
-of where your computer is. BMKG refreshes its data twice a day; if every slot
-is already in the past the script shows the latest one with a warning (and a
+of where your computer is. BMKG refreshes its data twice a day; if every forecast
+time is already in the past the script shows the latest one with a warning (and a
 `"warning"` field in `--json` mode).
 
 ## Weather term translations
 
 BMKG's `weather_desc` field comes back in Indonesian. The English shown next to
-it is BMKG's own `weather_desc_en` (e.g. "Berawan" → "Mostly Cloudy"). For slots
+it is BMKG's own `weather_desc_en` (e.g. "Berawan" → "Mostly Cloudy"). For forecasts
 without one, a small built-in table is used as a fallback, and anything not in
 it is left untranslated rather than guessed.
 
